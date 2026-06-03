@@ -508,7 +508,7 @@ description: 根据用户自然语言描述生成 botmux workflow JSON 定义文
 
 # botmux-workflow-create — Workflow 编排助手
 
-把用户口头描述的几步任务翻译成可执行的 workflow JSON。本 skill 只负责设计、生成、校验，不负责启动 run；启动用 \`botmux workflow run <id>\` 或 IM \`/workflow run <id>\`。
+把用户口头描述的几步任务翻译成可执行的 workflow JSON。本 skill 只负责设计、生成、校验，不负责启动 run；启动用 \`botmux workflow run <id>\` 或 IM \`/template run <id>\`。
 
 ## 硬规则
 
@@ -577,10 +577,10 @@ validate 能抓 JSON/schema/graph 错误；但它**不会**检查 bot 是否真�
 \`\`\`bash
 botmux workflow run <workflowId> --param key=value
 # 或在飞书话题里:
-/workflow run <workflowId> key=value
+/template run <workflowId> key=value
 \`\`\`
 
-如果 workflow 定义了 object / array 类型入参，CLI 用 \`--param-json key=<json>\`；IM \`/workflow run\` 暂不支持 object / array 入参。
+如果 workflow 定义了 object / array 类型入参，CLI 用 \`--param-json key=<json>\`；IM \`/template run\` 暂不支持 object / array 入参。
 
 ## Schema 速查
 
@@ -624,7 +624,7 @@ botmux workflow run batch-send --param-json tags='["urgent","cn"]'
 botmux workflow run batch-send --param-json config='{"mode":"safe","limit":3}'
 
 # IM: 只支持 key=value 标量；object / array 暂不支持
-/workflow run weather-city city=上海 days=3 dryRun=false
+/template run weather-city city=上海 days=3 dryRun=false
 \`\`\`
 
 在节点里既可以用 \`{ "$ref": "params.<path>" }\` 整字段替换，也可以在字符串里 \`"\${params.<path>}"\` 内嵌（仅限值是标量时）。嵌套对象用点号路径：\`params.user.email\`。
@@ -1042,16 +1042,18 @@ botmux dispatch --title "<子项目标题>" --bot "<coder_open_id>:名字:coder"
 
 const WORKFLOW_V3_SKILL = `---
 name: botmux-workflow
-description: 把一个「模糊的、一次性的、需要拆成多步的目标」交给系统：先 grill 把需求问清楚 → 自动编排成 DAG 流程 → 跑完。触发场景：用户给一个复合/探索性任务且没指定具体步骤，如"帮我调研X出报告"、"把这事拆成几步自动跑完"、"做个 workflow 处理…"、"帮我把 A/B/C 串起来自动做"。区别：跑已存好的固定流程模板用 \`/workflow run <id>\`（不是本 skill）；设计可复用模板用 botmux-workflow-create；本 skill 是一次性即兴 workflow。简单单步请求/普通问答/改代码不要触发；进入前先跟用户确认一句。
+description: 把一个「模糊的、一次性的、需要拆成多步的目标」交给系统：先 grill 把需求问清楚 → 自动编排成 DAG 流程 → 跑完。触发场景：用户给一个复合/探索性任务且没指定具体步骤，如"帮我调研X出报告"、"把这事拆成几步自动跑完"、"做个 workflow 处理…"、"帮我把 A/B/C 串起来自动做"；用户显式发 \`/workflow new <目标>\` 或裸 \`/workflow <目标>\` 也会路由到本 skill。区别：跑已存好的固定流程模板用 \`/template run <id>\`（不是本 skill）；设计可复用模板用 botmux-workflow-create；本 skill 是一次性即兴 workflow。简单单步请求/普通问答/改代码不要触发；进入前先跟用户确认一句。
 ---
 
 # botmux-workflow — v3 即兴 workflow（grill → 编排 → 跑）
 
 把用户一句模糊的复合目标，通过「拷问澄清 → 自动编排 DAG → 人确认 → 自动执行」一条龙做完。整个过程在当前飞书话题里**一问一答**进行（用 botmux send 跟用户对话）。
 
+用户可以两种方式进入本流程：① 直接用大白话描述模糊复合目标（模型判断触发本 skill）；② 显式发 \`/workflow new <目标>\` 或裸 \`/workflow <目标>\`（daemon 已把它转成触发本 skill 的 prompt，目标在消息里）。
+
 ## 何时用 / 不用
 - ✅ 用户有一个**一次性、需要拆成多步**的目标，但没给出具体步骤（"调研三家竞品出对比报告"、"把日志拉下来分析再生成图表"）。
-- ❌ 跑**已存好的固定模板** → 让用户用 \`/workflow run <id>\`。
+- ❌ 跑**已存好的固定模板** → 让用户用 \`/template run <id>\`。
 - ❌ **设计可复用模板** → botmux-workflow-create。
 - ❌ 单步请求 / 普通问答 / 改代码 → 别触发，正常回答。
 
@@ -1060,7 +1062,7 @@ description: 把一个「模糊的、一次性的、需要拆成多步的目标�
 
 > 我理解你想让我做一整套 workflow：先问你几个问题把需求弄清楚，再自动编排成流程跑完。对吗？
 
-用户确认了再往下。（用户已经很明确要做 workflow 时可省略此步。）
+用户确认了再往下。（用户已经很明确要做 workflow——比如通过 \`/workflow new\` 显式发起——时可省略此步，直接开始 grill。）
 
 ## 1. 建 run
 \`\`\`bash
