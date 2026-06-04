@@ -21,6 +21,8 @@ const cliDisplayNames: Record<CliId, string> = {
   'mtr': 'MTR',
   'hermes': 'Hermes',
   'mira': 'Mira',
+  'traex': 'TRAE',
+  'pi': 'Pi',
 };
 
 export function getCliDisplayName(cliId: CliId): string {
@@ -30,6 +32,28 @@ export function getCliDisplayName(cliId: CliId): string {
 /** Escape Lark markdown special characters in user-controlled strings. */
 function escapeMd(s: string): string {
   return s.replace(/[*_~`\[\]\\]/g, c => `\\${c}`);
+}
+
+function sidebarUrl(url: string): string {
+  const qs = new URLSearchParams({
+    mode: 'sidebar-semi',
+    min_width: '350',
+    width: '800',
+    max_width: '1200',
+    reload: 'false',
+    url,
+  });
+  return `https://applink.feishu.cn/client/web_url/open?${qs.toString()}`;
+}
+
+function sidebarMultiUrl(url: string): Record<string, string> {
+  const pcUrl = sidebarUrl(url);
+  return {
+    url: pcUrl,
+    pc_url: pcUrl,
+    android_url: url,
+    ios_url: url,
+  };
 }
 
 /**
@@ -54,12 +78,7 @@ export function buildSessionCard(
       tag: 'button',
       text: { tag: 'plain_text', content: t(showManageButtons ? 'card.btn.open_writable_terminal' : 'card.btn.open_terminal', undefined, locale) },
       type: 'primary',
-      multi_url: {
-        url: terminalUrl,
-        pc_url: terminalUrl,
-        android_url: terminalUrl,
-        ios_url: terminalUrl,
-      },
+      multi_url: sidebarMultiUrl(terminalUrl),
     },
   ];
   if (!showManageButtons) {
@@ -420,7 +439,7 @@ export function buildStreamingCard(
     tag: 'button',
     text: { tag: 'plain_text', content: t('card.btn.open_terminal', undefined, locale) },
     type: 'primary',
-    multi_url: { url: terminalUrl, pc_url: terminalUrl, android_url: terminalUrl, ios_url: terminalUrl },
+    multi_url: sidebarMultiUrl(terminalUrl),
   });
   if (status === 'limited' && usageLimit?.retryReady) {
     headerActions.push({
@@ -584,7 +603,7 @@ export function buildPrivateSnapshotCard(
         tag: 'button',
         text: { tag: 'plain_text', content: t('card.btn.open_terminal', undefined, locale) },
         type: 'primary',
-        multi_url: { url: terminalUrl, pc_url: terminalUrl, android_url: terminalUrl, ios_url: terminalUrl },
+        multi_url: sidebarMultiUrl(terminalUrl),
       },
       {
         tag: 'button',

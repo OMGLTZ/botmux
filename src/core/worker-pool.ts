@@ -140,7 +140,11 @@ export function isRelayableRealSession(ds: DaemonSession): boolean {
 // per-session via `ds.streamingCardForced` (manually summon a live card).
 function streamingCardDisabled(ds: DaemonSession): boolean {
   if (ds.streamingCardForced) return false;
-  try { return getBot(ds.larkAppId).config.disableStreamingCard === true; } catch { return false; }
+  try {
+    const cfg = getBot(ds.larkAppId).config;
+    return cfg.disableStreamingCard === true
+      || (!!ds.chatId && !!cfg.noCardChats?.includes(ds.chatId));
+  } catch { return false; }
 }
 
 // Per-bot opt-in: the writable terminal link to embed directly in the streaming
@@ -2165,6 +2169,14 @@ export function forkAdoptWorker(ds: DaemonSession, opts?: { restoredFromMetadata
   ds.worker = worker;
   ds.spawnedAt = Date.now();
   ds.cliVersion = '';
+  // Persist the bridge worker's pid, exactly like forkWorker. Without it the
+  // session row keeps pid=null, so `botmux list` (and killStalePids) judge an
+  // adopt session by "process dead AND no bmx-<id> tmux" — but adopt attaches to
+  // the user's OWN tmux/zellij pane, never a bmx-* session, so the heuristic
+  // always reported it unrecoverable and auto-pruned it to "closed" right after
+  // /adopt. Storing the worker pid (botmux's bridge, NOT the user's CLI) makes
+  // liveness consistent with normal sessions and leaves the user's CLI alone.
+  sessionStore.updateSessionPid(ds.session.sessionId, worker.pid ?? null);
   logger.info(`[${t}] Adopt worker forked (pid: ${worker.pid}, target: ${adopted.tmuxTarget ?? `${adopted.zellijSession}/${adopted.zellijPaneId}`})`);
 
   ds.exitEventEmitted = false;

@@ -63,6 +63,7 @@ import {
 } from './utils/bot-routing.js';
 import { isLocale, localeForBot, setDefaultLocale, SUPPORTED_LOCALES, type Locale } from './i18n/index.js';
 import { readGlobalConfig, setGlobalLocale, globalConfigPath } from './global-config.js';
+import { makeFingerprint, normaliseForFingerprint } from './services/bridge-turn-queue.js';
 
 // Resolve the CLI's UI locale once from the global config file, so subsequent
 // CLI output (and any t() callers that don't pass an explicit locale) honour
@@ -663,7 +664,7 @@ async function promptBotConfig(rl: ReturnType<typeof createInterface>): Promise<
   }
   console.log('✅ 凭证有效（tenant_access_token 已成功获取）\n');
 
-  console.log('支持的 CLI: 1) claude-code  2) aiden  3) coco（别名 traecli）  4) codex  5) cursor  6) gemini  7) opencode  8) antigravity  9) mtr  10) hermes  11) codex-app  12) mira  13) seed');
+  console.log('支持的 CLI: 1) claude-code  2) aiden  3) coco（别名 traecli）  4) codex  5) cursor  6) gemini  7) opencode  8) antigravity  9) mtr  10) hermes  11) codex-app  12) mira  13) seed  14) traex  15) pi');
   const cliChoice = await ask(rl, 'CLI 适配器 [1]: ');
   let cliId: CliId;
   try {
@@ -763,7 +764,7 @@ async function promptEditBotConfig(
   ]);
   input.larkAppSecret = await ask(rl, `LARK_APP_SECRET [保留当前值]: `);
 
-  console.log('\n支持的 CLI: 1) claude-code  2) aiden  3) coco（别名 traecli）  4) codex  5) cursor  6) gemini  7) opencode  8) antigravity  9) mtr  10) hermes  11) codex-app  12) mira  13) seed');
+  console.log('\n支持的 CLI: 1) claude-code  2) aiden  3) coco（别名 traecli）  4) codex  5) cursor  6) gemini  7) opencode  8) antigravity  9) mtr  10) hermes  11) codex-app  12) mira  13) seed  14) traex  15) pi');
   printInputHelp('CLI 适配器', [
     '选择 botmux 需要套用哪一种 CLI 参数协议和会话恢复方式。',
     'coco 的别名 traecli 走同一适配器；二进制名是 traecli 也选 coco 即可。',
@@ -1480,6 +1481,13 @@ interface SessionData {
   pendingResponseCardId?: string;
   pendingResponseCardState?: 'open' | 'patched';
   lastPatchedResponseCardId?: string;
+  // Markers that a real CLI ever ran in this session (vs a daemon-command
+  // scratch placeholder). Persisted by the daemon; only presence is checked
+  // here, so they're typed loosely. Used by cmdList to avoid reporting an
+  // unconfirmed /adopt scratch as a crashed CLI session.
+  cliId?: string;
+  lastCliInput?: string;
+  adoptedFrom?: unknown;
 }
 
 /**
@@ -2032,24 +2040,38 @@ async function cmdList(): Promise<void> {
   const sessions = loadSessions();
   const active = [...sessions.values()].filter(s => s.status === 'active');
 
-  // Auto-prune unrecoverable sessions: process dead and no tmux session
+  // Auto-prune unrecoverable sessions: process dead and no tmux session.
+  // Split into two buckets so a never-activated daemon-command scratch (e.g. an
+  // unconfirmed /adopt that only posted a picker card, /help, an abandoned
+  // /relay picker) isn't reported as a crashed CLI. Such a scratch never forked
+  // a worker, so it has no cliId / lastCliInput / adoptedFrom — the same "was it
+  // ever a real CLI session" markers isRelayableRealSession uses. Closing it is
+  // fine, but the "进程已死且无 tmux session" notice wrongly implies a CLI ran
+  // and crashed, which is exactly the confusing output users hit after /adopt.
   const pruned: SessionData[] = [];
+  const prunedScratch: SessionData[] = [];
   const live: SessionData[] = [];
   for (const s of active) {
     const hasPid = !!(s.pid && isProcessAlive(s.pid));
     const hasTmux = tmuxSessionExists(`bmx-${s.sessionId.substring(0, 8)}`);
     if (!hasPid && !hasTmux) {
-      pruned.push(s);
+      const everReal = !!(s.cliId || s.lastCliInput || s.adoptedFrom);
+      (everReal ? pruned : prunedScratch).push(s);
     } else {
       live.push(s);
     }
   }
-  if (pruned.length > 0) {
-    for (const s of pruned) {
+  const closeNow = (arr: SessionData[]) => {
+    for (const s of arr) {
       s.status = 'closed';
       s.closedAt = new Date().toISOString();
       saveSession(s);
     }
+  };
+  // Scratches: close silently — they were placeholders, not dead sessions.
+  closeNow(prunedScratch);
+  if (pruned.length > 0) {
+    closeNow(pruned);
     console.log(`已自动清理 ${pruned.length} 个不可恢复的会话（进程已死且无 tmux session）`);
   }
 
@@ -3050,11 +3072,17 @@ async function cmdSend(rest: string[]): Promise<void> {
     sendTarget.mode === 'plain'
       ? sendMessage(appId, sendTarget.chatId, content, msgType)
       : replyMessage(appId, sendTarget.root, content, msgType, true);
-  const recordBridgeSendMarker = (sentAtMs: number, messageId: string): void => {
+  const recordBridgeSendMarker = (sentAtMs: number, messageId: string, sentContent: string): void => {
     try {
       const markerDir = join(resolveDataDir(), 'turn-sends');
       if (!existsSync(markerDir)) mkdirSync(markerDir, { recursive: true });
-      const line = JSON.stringify({ sentAtMs, messageId }) + '\n';
+      const contentFingerprint = makeFingerprint(sentContent);
+      const marker: Record<string, unknown> = { sentAtMs, messageId };
+      if (contentFingerprint) {
+        marker.contentFingerprint = contentFingerprint;
+        marker.contentLength = normaliseForFingerprint(sentContent).length;
+      }
+      const line = JSON.stringify(marker) + '\n';
       appendFileSync(join(markerDir, `${sid}.jsonl`), line);
     } catch { /* best-effort: marker miss only causes a redundant fallback message */ }
   };
@@ -3398,9 +3426,10 @@ async function cmdSend(rest: string[]): Promise<void> {
     }
 
     // Bridge fallback marker — append-only jsonl per session. Same-thread
-    // sends always suppress transcript fallback; detoured sends suppress only
-    // when they closed a pending response card for this turn.
-    if (shouldRecordBridgeMarker) recordBridgeSendMarker(sentAtMs, messageId);
+    // sends can suppress transcript fallback when their content appears to
+    // cover the same final answer; detoured sends suppress only when they
+    // closed a pending response card for this turn.
+    if (shouldRecordBridgeMarker) recordBridgeSendMarker(sentAtMs, messageId, text);
 
     // Send file attachments as separate messages
     const fileIds: string[] = [];
